@@ -12,6 +12,7 @@ final class LVEngine {
 
     func run(settings: LVSettings,
              node: String,
+             proxyPool: LVProxyPool? = nil,
              log: @escaping (String) -> Void,
              onAccount: @escaping (LVAccount) -> Void,
              onProgress: @escaping (_ ok: Int, _ fail: Int, _ running: Int) -> Void) async {
@@ -30,6 +31,13 @@ final class LVEngine {
         } else {
             log("邀请码 \(settings.inviteCode) → 每号 +1 点" + (settings.redeemVIP ? "，并兑换 1 天 VIP" : "，点数留着"))
         }
+        if let pool = proxyPool, pool.enabled {
+            log("代理：每号领 1 个 IP，不通自动换，不直连")
+            await pool.ensure(threads)
+            log("已取 \(pool.fetchedCount) 个 IP" + (settings.proxyMax > 0 ? "（上限 \(settings.proxyMax)）" : ""))
+        } else if settings.proxyEnabled {
+            log("代理开关开着但没填提取链接，本次直连")
+        }
         onProgress(0, 0, 0)
 
         await withTaskGroup(of: Result<LVAccount, Error>.self) { group in
@@ -44,6 +52,7 @@ final class LVEngine {
                             let a = try await makeAccount(index: myIndex,
                                                           settings: settings,
                                                           node: node,
+                                                          proxyPool: proxyPool,
                                                           log: log)
                             return .success(a)
                         } catch {
@@ -81,13 +90,15 @@ final class LVEngine {
     private func makeAccount(index: Int,
                              settings: LVSettings,
                              node: String,
+                             proxyPool: LVProxyPool?,
                              log: @escaping (String) -> Void) async throws -> LVAccount {
         let tries = max(1, settings.maxRetries)
         var last: Error = LVError.api("未知错误", retryable: true)
         for attempt in 1...tries {
             if stop.value { throw LVError.api("已停止", retryable: false) }
             do {
-                return try await attemptOnce(index: index, settings: settings, node: node, log: log)
+                return try await attemptOnce(index: index, settings: settings, node: node,
+                                             proxyPool: proxyPool, log: log)
             } catch {
                 last = error
                 let retryable = (error as? LVError)?.retryable ?? true
@@ -106,6 +117,7 @@ final class LVEngine {
     private func attemptOnce(index: Int,
                              settings: LVSettings,
                              node: String,
+                             proxyPool: LVProxyPool?,
                              log: @escaping (String) -> Void) async throws -> LVAccount {
 
         let t0 = Date()
@@ -114,8 +126,14 @@ final class LVEngine {
         let box = try await MailFactory.make(settings.provider)
         log("#\(index) 邮箱 \(box.address) [\(box.label)]")
 
-        // 2) 握手
-        let client = LVClient(base: node)
+        // 2) 领代理 + 握手
+        var proxy: LVProxy? = nil
+        if let pool = proxyPool, pool.enabled {
+            proxy = try await pool.acquire()
+            log("#\(index) 用代理 \(proxy!.display)")
+        }
+        let client = LVClient(base: node, proxy: proxy, socks: settings.proxySocks)
+        client.proxyPool = proxyPool
         try await client.guestLogin()
 
         // 3) 发码
