@@ -1,0 +1,79 @@
+name: build-ipa
+
+# 推到 GitHub 就在云端 macOS 上编，编完在 Actions 页面下载未签名 ipa，
+# 丢进全能签用自己的证书签一下就能装。
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 30
+
+    steps:
+      - name: 取出代码
+        uses: actions/checkout@v4
+
+      - name: 看环境
+        run: |
+          xcodebuild -version
+          sw_vers
+          xcodebuild -showsdks | grep -i iphoneos || true
+
+      - name: 装 xcodegen
+        run: brew install xcodegen
+
+      - name: 生成 Xcode 工程
+        run: |
+          xcodegen generate
+          ls -la
+
+      - name: 编译（不签名）
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project LutubeFarm.xcodeproj \
+            -scheme LutubeFarm \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            ONLY_ACTIVE_ARCH=NO \
+            build 2>&1 | tee build.log
+
+      - name: 打 ipa
+        run: |
+          APP="build/Build/Products/Release-iphoneos/LutubeFarm.app"
+          if [ ! -d "$APP" ]; then
+            echo "没找到 .app，列一下产物："
+            find build/Build/Products -maxdepth 3 -name "*.app" -print
+            exit 1
+          fi
+          mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          cd out
+          zip -qry LutubeFarm-unsigned.ipa Payload
+          ls -la
+          shasum -a 256 LutubeFarm-unsigned.ipa
+
+      - name: 上传 ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: LutubeFarm-unsigned-ipa
+          path: out/LutubeFarm-unsigned.ipa
+          retention-days: 30
+
+      # 编译失败时把完整日志也传上来，方便直接定位报错
+      - name: 上传编译日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
