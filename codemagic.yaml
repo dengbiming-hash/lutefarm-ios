@@ -61,9 +61,3 @@ workflows:
     artifacts:
       - out/LutubeFarm-unsigned.ipa
       - build.log
-
-    publishing:
-      email:
-        notify:
-          success: true
-          failure: true
