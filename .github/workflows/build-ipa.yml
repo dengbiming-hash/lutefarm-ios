@@ -1,16 +1,18 @@
 name: build-ipa
 
-# 推到 GitHub 就在云端 macOS 上编，编完在 Actions 页面下载未签名 ipa，
-# 丢进全能签用自己的证书签一下就能装。
+# 只手动触发：一次推送只跑一次，不会因为上传文件触发一堆重复构建
+# （macOS runner 按 10 倍扣分钟，重复构建很容易把免费额度烧光）
 on:
-  push:
-    branches: [main, master]
   workflow_dispatch:
+
+concurrency:
+  group: build-ipa
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: macos-14
-    timeout-minutes: 30
+    timeout-minutes: 25
 
     steps:
       - name: 取出代码
@@ -68,7 +70,7 @@ jobs:
           path: out/LutubeFarm-unsigned.ipa
           retention-days: 30
 
-      # 编译失败时把完整日志也传上来，方便直接定位报错
+      # 失败时把完整日志也传上来
       - name: 上传编译日志
         if: failure()
         uses: actions/upload-artifact@v4
