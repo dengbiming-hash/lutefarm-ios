@@ -16,6 +16,12 @@ struct LVSettings: Codable, Equatable {
     var node: String = ""
     var maxRetries: Int = 3
 
+    // 代理
+    var proxyEnabled: Bool = false
+    var proxyAPI: String = ""
+    var proxyMax: Int = 0          // 0 = 按需取，不设上限
+    var proxySocks: Bool = false   // true = socks5，false = http
+
     static func load() -> LVSettings {
         guard let d = UserDefaults.standard.data(forKey: "lv.settings"),
               let s = try? JSONDecoder().decode(LVSettings.self, from: d) else {
