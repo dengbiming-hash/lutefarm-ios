@@ -1,0 +1,48 @@
+name: LutubeFarm
+options:
+  bundleIdPrefix: fun.lutefarm
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    # 云构建不签名，产出的 ipa 交给全能签去签
+    CODE_SIGN_IDENTITY: ""
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGNING_ALLOWED: "NO"
+    DEVELOPMENT_TEAM: ""
+    SWIFT_STRICT_CONCURRENCY: minimal
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+
+targets:
+  LutubeFarm:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+        # Info.plist 由 INFOPLIST_FILE 引用，不能再当资源打包，否则 Multiple commands produce
+        excludes:
+          - "Info.plist"
+    settings:
+      base:
+        INFOPLIST_FILE: Sources/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: fun.lutefarm.app
+        PRODUCT_NAME: LutubeFarm
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: "NO"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+
+schemes:
+  LutubeFarm:
+    build:
+      targets:
+        LutubeFarm: all
+    run:
+      config: Release
+    archive:
+      config: Release
