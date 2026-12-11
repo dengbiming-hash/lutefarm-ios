@@ -93,6 +93,13 @@ class MailBox {
         return (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] ?? [:]
     }
 
+    /// 有的接口直接返回数组
+    func getJSONArray(_ url: String, _ query: [String: String] = [:],
+                      headers: [String: String] = [:]) async throws -> [[String: Any]] {
+        let d = try await get(url, query, headers: headers)
+        return (try? JSONSerialization.jsonObject(with: d)) as? [[String: Any]] ?? []
+    }
+
     func postJSON(_ url: String, _ body: [String: Any],
                   headers: [String: String] = [:]) async throws -> [String: Any] {
         guard let u = URL(string: url) else { return [:] }
@@ -237,6 +244,47 @@ final class MailTM: MailBox {
     }
 }
 
+// MARK: - temp-mail.io（备选，第 4 个平台）
+
+final class TempMailIO: MailBox {
+    static let api = "https://api.internal.temp-mail.io/api/v3"
+    private var token = ""
+
+    override var label: String { "temp-mail.io" }
+
+    init(token: String, address: String) {
+        self.token = token
+        super.init(address: address)
+    }
+
+    static func create() async throws -> TempMailIO {
+        let probe = MailBox(address: "pending@temp-mail.io")
+        let j = try await probe.postJSON(api + "/email/new",
+                                         ["min_name_length": 10, "max_name_length": 10])
+        let addr = LVClient.str(j["email"])
+        let tok = LVClient.str(j["token"])
+        guard !addr.isEmpty else {
+            throw LVError.api("temp-mail.io 建箱失败", retryable: true)
+        }
+        return TempMailIO(token: tok, address: addr)
+    }
+
+    override func fetchNew() async throws -> [String] {
+        let j = try await getJSONArray(Self.api + "/email/" + address + "/messages",
+                                       headers: ["X-API-Token": token])
+        var out: [String] = []
+        for m in j {
+            let mid = LVClient.str(m["id"])
+            if mid.isEmpty || seen.contains(mid) { continue }
+            seen.insert(mid)
+            var body = LVClient.str(m["body_text"])
+            if body.isEmpty { body = LVClient.strip(LVClient.str(m["body_html"])) }
+            out.append(LVClient.str(m["subject"]) + " " + body)
+        }
+        return out
+    }
+}
+
 // MARK: - 工厂
 
 struct MailPlatform: Identifiable {
@@ -249,12 +297,14 @@ enum MailFactory {
         MailPlatform(id: "tempmail_plus", label: "tempmail.plus · 最快 3s"),
         MailPlatform(id: "guerrillamail", label: "Guerrilla Mail · 16s"),
         MailPlatform(id: "mailtm", label: "mail.tm · 稳定 30s"),
+        MailPlatform(id: "tempmail_io", label: "temp-mail.io · 备选"),
     ]
 
     static func make(_ id: String) async throws -> MailBox {
         switch id {
         case "guerrillamail": return try await GuerrillaMail.create()
         case "mailtm": return try await MailTM.create()
+        case "tempmail_io": return try await TempMailIO.create()
         default: return TempMailPlus()
         }
     }
