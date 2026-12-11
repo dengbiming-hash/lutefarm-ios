@@ -70,6 +70,17 @@ final class AppModel: ObservableObject {
 
     func flash(_ s: String) {
         toast = s
+        let mark = s
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            if self.toast == mark { self.toast = "" }
+        }
+    }
+
+    func copyOne(_ a: LVAccount) {
+        UIPasteboard.general.string = a.line
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        flash("已复制 \(a.email)")
     }
 
     func start() {
@@ -135,6 +146,12 @@ final class AppModel: ObservableObject {
             await MainActor.run {
                 self.running = false
                 self.active = 0
+                // 跑完直接进剪贴板，省一步手点
+                if !self.accounts.isEmpty {
+                    UIPasteboard.general.string = self.accounts.reversed()
+                        .map { $0.line }.joined(separator: "\n")
+                    self.flash("跑完，已复制 \(self.accounts.count) 条到剪贴板")
+                }
             }
         }
     }
@@ -146,7 +163,12 @@ final class AppModel: ObservableObject {
 
     func copyAll() {
         let text = accounts.reversed().map { $0.line }.joined(separator: "\n")
+        guard !text.isEmpty else {
+            flash("还没有账号")
+            return
+        }
         UIPasteboard.general.string = text
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
         flash("已复制 \(accounts.count) 条")
     }
 
@@ -431,19 +453,31 @@ struct ResultsView: View {
         NavigationStack {
             List {
                 ForEach(model.accounts) { a in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(a.email).font(.callout.monospaced()).lineLimit(1)
-                        HStack(spacing: 10) {
-                            Text(a.password).font(.caption.monospaced())
-                            Text("\(a.points) 点")
-                                .font(.caption2)
-                                .foregroundStyle(a.points > 0 ? .green : .secondary)
-                            if a.isVIP {
-                                Text("VIP").font(.caption2).foregroundStyle(.yellow)
+                    Button {
+                        model.copyOne(a)
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(a.email).font(.callout.monospaced()).lineLimit(1)
+                                HStack(spacing: 10) {
+                                    Text(a.password).font(.caption.monospaced())
+                                    Text("\(a.points) 点")
+                                        .font(.caption2)
+                                        .foregroundStyle(a.points > 0 ? .green : .secondary)
+                                    if a.isVIP {
+                                        Text("VIP").font(.caption2).foregroundStyle(.yellow)
+                                    }
+                                    Text(a.provider).font(.caption2).foregroundStyle(.secondary)
+                                }
                             }
-                            Text(a.provider).font(.caption2).foregroundStyle(.secondary)
+                            Spacer()
+                            Image(systemName: "doc.on.doc")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     .padding(.vertical, 2)
                 }
             }
@@ -452,6 +486,14 @@ struct ResultsView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("关闭") { dismiss() }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        model.copyAll()
+                    } label: {
+                        Label("复制全部", systemImage: "doc.on.doc.fill")
+                    }
+                    .disabled(model.accounts.isEmpty)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
@@ -474,6 +516,15 @@ struct ResultsView: View {
                     .sheet(isPresented: $showShare) {
                         ActivityView(items: shareItems)
                     }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if !model.toast.isEmpty {
+                    Text(model.toast)
+                        .font(.footnote)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .padding(.bottom, 18)
                 }
             }
             .overlay {
