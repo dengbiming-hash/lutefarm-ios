@@ -17,6 +17,9 @@ final class AppModel: ObservableObject {
     @Published var active = 0
     @Published var nodeInfo = "未测速"
     @Published var showResults = false
+    @Published var showNodes = false
+    @Published var nodeBusy = false
+    @Published var probes: [LVNodes.Probe] = []
     @Published var toast = ""
 
     let engine = LVEngine()
@@ -33,6 +36,31 @@ final class AppModel: ObservableObject {
 
     func loadFromDisk() {
         accounts = Array(LVStore.loadAll().reversed())
+    }
+
+    func refreshNodes() {
+        guard !nodeBusy else { return }
+        nodeBusy = true
+        appendLog("拉取节点配置源…")
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self = self else { return }
+            let r = await LVNodes.refresh()
+            let alive = r.probed.filter { $0.alive }
+            await MainActor.run {
+                self.probes = r.probed
+                self.nodeBusy = false
+                self.nodeInfo = "可用 \(alive.count)/\(r.probed.count)"
+                self.appendLog("节点：发现 \(r.api.count) 个，可用 \(alive.count) 个"
+                    + (alive.first.map { "，最快 \($0.short) \($0.ms ?? 0)ms" } ?? ""))
+            }
+        }
+    }
+
+    func pickNode(_ n: String) {
+        settings.node = n
+        settings.autoNode = false
+        nodeInfo = n.replacingOccurrences(of: "https://", with: "")
+        appendLog("已选节点 \(nodeInfo)")
     }
 
     func appendLog(_ line: String) {
@@ -60,15 +88,25 @@ final class AppModel: ObservableObject {
 
             var node = cfg.node
             if cfg.autoNode || node.isEmpty {
-                await MainActor.run { self.appendLog("正在并发测速节点…") }
-                let probes = await LVNodes.probeAll()
-                let alive = probes.filter { $0.alive }
-                let text = "可用 \(alive.count)/\(probes.count)"
-                    + (alive.first.map { " · 最快 \($0.node.replacingOccurrences(of: "https://", with: "")) \($0.ms ?? 0)ms" } ?? "")
-                await MainActor.run { self.nodeInfo = text }
-                node = alive.first?.node ?? LVNodes.builtin[0]
+                await MainActor.run { self.appendLog("选节点：先看缓存，过期就重新发现") }
+                let cached = LVNodes.loadCache()
+                let r: LVNodes.Result
+                if let c = cached, !c.api.isEmpty, !c.probed.isEmpty {
+                    r = c
+                    await MainActor.run { self.appendLog("用缓存节点（1 小时内有效）") }
+                } else {
+                    r = await LVNodes.refresh()
+                }
+                let alive = r.probed.filter { $0.alive }
+                node = alive.first?.node ?? r.api.first ?? LVNodes.builtin[0]
+                await MainActor.run {
+                    self.probes = r.probed
+                    self.nodeInfo = "可用 \(alive.count)/\(r.probed.count)"
+                    self.appendLog("节点：可用 \(alive.count) 个"
+                        + (alive.first.map { "，最快 \($0.short) \($0.ms ?? 0)ms" } ?? ""))
+                }
             } else {
-                await MainActor.run { self.nodeInfo = node }
+                await MainActor.run { self.nodeInfo = node.replacingOccurrences(of: "https://", with: "") }
             }
 
             let pool: LVProxyPool? = (cfg.proxyEnabled && !cfg.proxyAPI.isEmpty)
@@ -175,6 +213,9 @@ struct ContentView: View {
             .sheet(isPresented: $m.showResults) {
                 ResultsView(model: m)
             }
+            .sheet(isPresented: $m.showNodes) {
+                NodePickerView(model: m)
+            }
             .overlay(alignment: .bottom) {
                 if !m.toast.isEmpty {
                     Text(m.toast)
@@ -256,11 +297,27 @@ struct ContentView: View {
     private var advancedSection: some View {
         Section {
             Toggle("自动选最快节点", isOn: $m.settings.autoNode)
+            Button {
+                m.refreshNodes()
+            } label: {
+                HStack {
+                    Text("刷新节点列表")
+                    Spacer()
+                    if m.nodeBusy { ProgressView() }
+                    else if !m.probes.isEmpty {
+                        Text("\(m.probes.filter { $0.alive }.count) 个可用")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Button("从列表手动选…") { m.showNodes = true }
+                .disabled(m.probes.isEmpty)
             if !m.settings.autoNode {
                 TextField("https://pwc-aws.xxx", text: $m.settings.node)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
+                    .font(.footnote)
             }
             Stepper(value: $m.settings.mailTimeout, in: 10...120, step: 5) {
                 Text("等信超时  \(m.settings.mailTimeout) 秒")
@@ -367,6 +424,7 @@ struct ContentView: View {
 struct ResultsView: View {
     @ObservedObject var model: AppModel
     @State private var showShare = false
+    @State private var shareItems: [Any] = []
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -396,14 +454,25 @@ struct ResultsView: View {
                     Button("关闭") { dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        showShare = true
+                    Menu {
+                        Button {
+                            shareItems = [LVStore.accountsURL]
+                            showShare = true
+                        } label: {
+                            Label("导出 accounts.txt", systemImage: "doc.text")
+                        }
+                        Button {
+                            shareItems = [LVStore.detailURL]
+                            showShare = true
+                        } label: {
+                            Label("导出明细 CSV", systemImage: "tablecells")
+                        }
                     } label: {
                         Label("导出", systemImage: "square.and.arrow.up")
                     }
                     .disabled(model.accounts.isEmpty)
                     .sheet(isPresented: $showShare) {
-                        ActivityView(items: [model.exportURL()])
+                        ActivityView(items: shareItems)
                     }
                 }
             }
@@ -412,6 +481,70 @@ struct ResultsView: View {
                     VStack(spacing: 8) {
                         Image(systemName: "tray").font(.largeTitle).foregroundStyle(.secondary)
                         Text("还没有账号").foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 节点选择
+
+struct NodePickerView: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(model.probes) { p in
+                    Button {
+                        model.pickNode(p.node)
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(p.alive ? Color.green : Color.gray.opacity(0.4))
+                                .frame(width: 8, height: 8)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(p.short).font(.callout).lineLimit(1)
+                                Text(p.node).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            if p.alive {
+                                Text("\(p.ms ?? 0)ms").font(.caption).foregroundStyle(.green)
+                            } else {
+                                Text("不可用").font(.caption).foregroundStyle(.secondary)
+                            }
+                            if model.settings.node == p.node {
+                                Image(systemName: "checkmark").font(.caption)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("节点 \(model.probes.filter { $0.alive }.count)/\(model.probes.count)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("关闭") { dismiss() }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        model.settings.autoNode = true
+                        model.settings.node = ""
+                        dismiss()
+                    } label: {
+                        Text("改回自动")
+                    }
+                }
+            }
+            .overlay {
+                if model.probes.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                            .font(.largeTitle).foregroundStyle(.secondary)
+                        Text("先点「刷新节点列表」").foregroundStyle(.secondary)
                     }
                 }
             }
