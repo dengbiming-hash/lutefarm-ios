@@ -162,10 +162,23 @@ final class StopFlag {
     }
 }
 
-// MARK: - 节点
+// MARK: - 节点（发现 + 测速 + 缓存，和电脑版同一套配置源）
 
 enum LVNodes {
-    /// 内置节点；新节点可直接加，或填自建地址
+
+    /// 前端配置源：撸撸换域名时这里会先更新，所以从这里拉 = 永远拿到最新节点
+    static let configBases = [
+        "https://i.lojna.cloud",
+        "https://iq.axisa.cloud",
+        "https://i.baf8.store",
+        "https://i.cocodea.live",
+        "https://iq.jfkpcu.com",
+        "https://i.jfkpcu.com",
+        "https://i.lojna.store",
+    ]
+    static let configFiles = ["web1.txt", "web2.txt", "light1.txt", "pwa.txt", "web-dev.txt"]
+
+    /// 拉不到时用内置的
     static let builtin = [
         "https://pwc-aws.ghdl.work",
         "https://pwc-aws.qjwlsc.online",
@@ -177,16 +190,137 @@ enum LVNodes {
         "https://pwc-aws.xiangyaoshenmo.xyz",
     ]
 
-    struct Probe {
+    struct Probe: Codable, Identifiable {
+        var id: String { node }
         let node: String
         let ms: Int?
         var alive: Bool { ms != nil }
+        var short: String { node.replacingOccurrences(of: "https://", with: "") }
     }
 
-    /// 并发探活，返回按延迟排序的结果
-    static func probeAll(_ nodes: [String] = builtin) async -> [Probe] {
-        await withTaskGroup(of: Probe.self) { group in
-            for n in nodes {
+    struct Result: Codable {
+        var ts: Int = 0
+        var api: [String] = []
+        var img: [String] = []
+        var stream: [String] = []
+        var probed: [Probe] = []
+    }
+
+    // MARK: 缓存
+
+    static var cacheURL: URL {
+        let d = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return d.appendingPathComponent("nodes.json")
+    }
+
+    static func save(_ r: Result) {
+        var copy = r
+        copy.ts = Int(Date().timeIntervalSince1970)
+        if let d = try? JSONEncoder().encode(copy) {
+            try? d.write(to: cacheURL)
+        }
+    }
+
+    static func loadCache(maxAge: TimeInterval = 3600) -> Result? {
+        guard let d = try? Data(contentsOf: cacheURL),
+              let r = try? JSONDecoder().decode(Result.self, from: d) else { return nil }
+        if maxAge > 0, Date().timeIntervalSince1970 - Double(r.ts) > maxAge { return nil }
+        return r
+    }
+
+    // MARK: 发现
+
+    private static func trimSlash(_ s: String) -> String {
+        var x = s
+        while x.hasSuffix("/") { x.removeLast() }
+        return x
+    }
+
+    private static func fetchConfig(_ url: String) async -> [String: [String]] {
+        guard let u = URL(string: url) else { return [:] }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 8
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let session = URLSession(configuration: cfg)
+
+        var req = URLRequest(url: u)
+        req.setValue(LVClient.chromeUA, forHTTPHeaderField: "User-Agent")
+
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard data.count > 64 else { return [:] }
+            var text = String(data: data, encoding: .utf8) ?? ""
+            if let vtag = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "x-vtag"),
+               !vtag.isEmpty,
+               let plain = LVClient.decrypt(text, vtag) {
+                text = plain
+            }
+            guard let jd = text.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: jd)) as? [String: Any] else { return [:] }
+
+            var out: [String: [String]] = [:]
+            for kind in ["api", "img", "stream"] {
+                guard let arr = obj[kind] as? [[String: Any]] else { continue }
+                var urls: [String] = []
+                for it in arr {
+                    let n = LVClient.str(it["name"])
+                    let v = n.isEmpty ? LVClient.str(it["url"]) : n
+                    if !v.isEmpty { urls.append(trimSlash(v)) }
+                }
+                if !urls.isEmpty { out[kind] = urls }
+            }
+            return out
+        } catch {
+            return [:]
+        }
+    }
+
+    /// 并发拉所有配置源
+    static func discover() async -> Result {
+        var jobs: [String] = []
+        for b in configBases {
+            for f in configFiles { jobs.append(b + "/" + f) }
+        }
+
+        var api = Set<String>()
+        var img = Set<String>()
+        var stream = Set<String>()
+        var okSources = 0
+
+        await withTaskGroup(of: [String: [String]].self) { group in
+            for u in jobs {
+                group.addTask { await fetchConfig(u) }
+            }
+            for await r in group {
+                if r.isEmpty { continue }
+                okSources += 1
+                for (k, vs) in r {
+                    switch k {
+                    case "api": vs.forEach { api.insert($0) }
+                    case "img": vs.forEach { img.insert($0) }
+                    default: vs.forEach { stream.insert($0) }
+                    }
+                }
+            }
+        }
+
+        var out = Result()
+        out.api = api.sorted()
+        out.img = img.sorted()
+        out.stream = stream.sorted()
+        if out.api.isEmpty {
+            out.api = builtin
+        }
+        _ = okSources
+        return out
+    }
+
+    // MARK: 测速
+
+    static func probeAll(_ nodes: [String]? = nil) async -> [Probe] {
+        let list = (nodes?.isEmpty == false ? nodes! : builtin)
+        return await withTaskGroup(of: Probe.self) { group in
+            for n in list {
                 group.addTask {
                     let c = LVClient(base: n)
                     let ms = await c.probe()
@@ -202,8 +336,21 @@ enum LVNodes {
         }
     }
 
+    /// 发现 + 测速 + 落缓存（一小时有效）
+    static func refresh() async -> Result {
+        var r = await discover()
+        r.probed = await probeAll(r.api)
+        let alive = r.probed.filter { $0.alive }.map { $0.node }
+        if !alive.isEmpty { r.api = alive } else { r.api = builtin }
+        save(r)
+        return r
+    }
+
     static func fastest() async -> String? {
-        let all = await probeAll()
-        return all.first(where: { $0.alive })?.node
+        if let c = loadCache(), let first = c.api.first, !first.isEmpty {
+            return first
+        }
+        let r = await refresh()
+        return r.api.first ?? builtin.first
     }
 }
