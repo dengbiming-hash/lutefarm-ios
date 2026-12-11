@@ -41,18 +41,34 @@ final class LVClient {
 
     private(set) var base: String
     private(set) var token: String?
+    let proxy: LVProxy?
+    var proxyPool: LVProxyPool?
     private let session: URLSession
+    private var authDelegate: LVProxyAuth?
 
-    init(base: String) {
+    init(base: String, proxy: LVProxy? = nil, socks: Bool = false) {
         var b = base.trimmingCharacters(in: .whitespacesAndNewlines)
         while b.hasSuffix("/") { b.removeLast() }
         self.base = b
+        self.proxy = proxy
+
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 25
         c.timeoutIntervalForResource = 45
         c.requestCachePolicy = .reloadIgnoringLocalCacheData
         c.httpShouldSetCookies = false
-        self.session = URLSession(configuration: c)
+
+        // 代理：App 级 HTTP 代理，不需要系统 VPN / 特殊 entitlement
+        var delegate: URLSessionDelegate? = nil
+        if let p = proxy {
+            c.connectionProxyDictionary = p.dictionary(socks: socks)
+            if let u = p.user, let pw = p.pass {
+                let d = LVProxyAuth(user: u, pass: pw)
+                self.authDelegate = d
+                delegate = d
+            }
+        }
+        self.session = URLSession(configuration: c, delegate: delegate, delegateQueue: nil)
     }
 
     // MARK: 工具
@@ -220,6 +236,8 @@ final class LVClient {
         do {
             result = try await session.data(for: req)
         } catch {
+            // 走代理时出错，把这个 IP 报废，下一次自动换新的
+            if proxy != nil { proxyPool?.reportBad(proxy!) }
             throw LVError.net("网络错误 \(path)：\(error.localizedDescription)")
         }
 
