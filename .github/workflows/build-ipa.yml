@@ -11,7 +11,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-14
+    # macos-14 现在派的是 arm64 规格，免费/新账号会报 not supported；macos-13 是 Intel，编 iOS 一样
+    runs-on: macos-13
     timeout-minutes: 25
 
     steps:
