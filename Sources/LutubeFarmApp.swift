@@ -71,9 +71,14 @@ final class AppModel: ObservableObject {
                 await MainActor.run { self.nodeInfo = node }
             }
 
+            let pool: LVProxyPool? = (cfg.proxyEnabled && !cfg.proxyAPI.isEmpty)
+                ? LVProxyPool(apiURL: cfg.proxyAPI, socks: cfg.proxySocks, maxTotal: cfg.proxyMax)
+                : nil
+
             await self.engine.run(
                 settings: cfg,
                 node: node,
+                proxyPool: pool,
                 log: { line in
                     Task { @MainActor in self.appendLog(line) }
                 },
@@ -144,6 +149,7 @@ struct ContentView: View {
                 mailSection
                 passwordSection
                 advancedSection
+                proxySection
                 runSection
                 logSection
             }
@@ -267,6 +273,31 @@ struct ContentView: View {
             Text("高级")
         } footer: {
             Text("超时没收到验证码会自动换号重来，不死磕一个邮箱。节点：\(m.nodeInfo)")
+        }
+    }
+
+    // MARK: 代理
+
+    private var proxySection: some View {
+        Section {
+            Toggle("启用代理 IP", isOn: $m.settings.proxyEnabled)
+            if m.settings.proxyEnabled {
+                TextField("ipzan 提取链接（含 num=）", text: $m.settings.proxyAPI)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .font(.footnote)
+                Stepper(value: $m.settings.proxyMax, in: 0...300) {
+                    Text(m.settings.proxyMax == 0 ? "IP 数量  按需取" : "IP 数量上限  \(m.settings.proxyMax)")
+                }
+                Toggle("socks5 协议（默认 http）", isOn: $m.settings.proxySocks)
+            }
+        } header: {
+            Text("代理 IP")
+        } footer: {
+            Text(m.settings.proxyEnabled
+                 ? "每号领 1 个 IP，整条流水线都用它；不通自动换一个。启用后不走直连。"
+                 : "关掉就是直连。要用 ipzan 就把提取链接贴进来，先去后台把本机公网 IP 加白名单。")
         }
     }
 
