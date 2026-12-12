@@ -121,7 +121,8 @@ final class AppModel: ObservableObject {
             }
 
             let pool: LVProxyPool? = (cfg.proxyEnabled && !cfg.proxyAPI.isEmpty)
-                ? LVProxyPool(apiURL: cfg.proxyAPI, socks: cfg.proxySocks, maxTotal: cfg.proxyMax)
+                ? LVProxyPool(apiURL: cfg.proxyAPI, socks: cfg.proxySocks,
+                              maxTotal: cfg.proxyMax, autoAuth: cfg.proxyAuth)
                 : nil
 
             await self.engine.run(
@@ -369,6 +370,7 @@ struct ContentView: View {
                 Stepper(value: $m.settings.proxyMax, in: 0...300) {
                     Text(m.settings.proxyMax == 0 ? "IP 数量  按需取" : "IP 数量上限  \(m.settings.proxyMax)")
                 }
+                Toggle("免白名单（账密认证）", isOn: $m.settings.proxyAuth)
                 Toggle("socks5 协议（默认 http）", isOn: $m.settings.proxySocks)
             }
         } header: {
