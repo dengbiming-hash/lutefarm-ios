@@ -43,6 +43,8 @@ final class LVProxyPool {
     private let apiURL: String
     private let socks: Bool
     private let maxTotal: Int          // 0 = 不限
+    private let autoAuth: Bool         // true = 自动补 format=json 拿账密，免白名单
+    private(set) var authMode = ""     // "auth" 账密 / "ip" 白名单
     private let lock = NSLock()
     private let fetchLock = NSLock()
     private var pool: [LVProxy] = []
@@ -50,10 +52,11 @@ final class LVProxyPool {
     private var fetched = 0
     private var lastError = ""
 
-    init(apiURL: String, socks: Bool = false, maxTotal: Int = 0) {
+    init(apiURL: String, socks: Bool = false, maxTotal: Int = 0, autoAuth: Bool = true) {
         self.apiURL = apiURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.socks = socks
         self.maxTotal = max(0, maxTotal)
+        self.autoAuth = autoAuth
     }
 
     var enabled: Bool { !apiURL.isEmpty }
@@ -162,9 +165,15 @@ final class LVProxyPool {
         return added
     }
 
-    /// 把 num= 换成实际缺口；没有就补一个
+    /// 把 num= 换成实际缺口；没有就补一个。
+    /// autoAuth 时如果 URL 里没写 format 参数，自动补 format=json —— 让 ipzan 返回
+    /// 带 account/password 的 JSON，走账密认证，就**不需要把本机公网 IP 加白名单**。
     private func buildURL(_ n: Int) -> String {
         var u = apiURL
+        if autoAuth {
+            let hasFmt = u.range(of: "[?&](format|type|fmt)=", options: [.regularExpression, .caseInsensitive])
+            if hasFmt == nil { u += (u.contains("?") ? "&" : "?") + "format=json" }
+        }
         if let r = u.range(of: "num=\\d+", options: .regularExpression) {
             u.replaceSubrange(r, with: "num=\(n)")
         } else {
@@ -174,6 +183,17 @@ final class LVProxyPool {
     }
 
     // MARK: 解析
+
+    /// 按候选键名取第一个非空字符串（大小写不敏感）
+    static func pickStr(_ d: [String: Any], _ keys: [String]) -> String {
+        for k in keys {
+            for (kk, vv) in d where kk.lowercased() == k {
+                let s = LVClient.str(vv)
+                if !s.isEmpty { return s }
+            }
+        }
+        return ""
+    }
 
     /// 支持三种返回：
     ///   1. 纯文本，一行一个 ip:port
@@ -204,11 +224,16 @@ final class LVProxyPool {
                 if let s = it as? String {
                     if let p = single(s) { out.append(p) }
                 } else if let d = it as? [String: Any] {
-                    let host = LVClient.str(d["ip"]).isEmpty ? LVClient.str(d["host"]) : LVClient.str(d["ip"])
-                    let port = LVClient.int(d["port"]) ?? 0
+                    var host = Self.pickStr(d, ["ip", "host", "server", "addr", "address"])
+                    var port = LVClient.int(d["port"]) ?? (LVClient.int(d["sport"]) ?? 0)
+                    // server 字段本身可能就是 "1.2.3.4:8080"
+                    if port == 0, host.contains(":") {
+                        let parts = host.split(separator: ":")
+                        if parts.count == 2, let pp = Int(parts[1]) { host = String(parts[0]); port = pp }
+                    }
                     if !host.isEmpty && port > 0 {
-                        let u = LVClient.str(d["user"]).isEmpty ? LVClient.str(d["username"]) : LVClient.str(d["user"])
-                        let pw = LVClient.str(d["pass"]).isEmpty ? LVClient.str(d["password"]) : LVClient.str(d["pass"])
+                        let u = Self.pickStr(d, ["account", "username", "user", "user_name", "usr", "login"])
+                        let pw = Self.pickStr(d, ["password", "passwd", "pwd", "pass", "secret"])
                         out.append(LVProxy(host: host, port: port,
                                            user: u.isEmpty ? nil : u,
                                            pass: pw.isEmpty ? nil : pw))
