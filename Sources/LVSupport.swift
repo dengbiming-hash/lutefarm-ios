@@ -21,6 +21,7 @@ struct LVSettings: Codable, Equatable {
     var proxyAPI: String = ""
     var proxyMax: Int = 0          // 0 = 按需取，不设上限
     var proxySocks: Bool = false   // true = socks5，false = http
+    var proxyAuth: Bool = true     // true = 账密认证（免白名单）
 
     static func load() -> LVSettings {
         guard let d = UserDefaults.standard.data(forKey: "lv.settings"),
@@ -174,20 +175,17 @@ enum LVNodes {
         "https://i.cocodea.live",
         "https://iq.jfkpcu.com",
         "https://i.jfkpcu.com",
-        "https://i.lojna.store",
     ]
     static let configFiles = ["web1.txt", "web2.txt", "light1.txt", "pwa.txt", "web-dev.txt"]
 
     /// 拉不到时用内置的
     static let builtin = [
+        "https://pwc-aws.optimaa.club",
         "https://pwc-aws.ghdl.work",
         "https://pwc-aws.qjwlsc.online",
         "https://pwc-aws.djkda.fun",
         "https://pwc-aws.huapai.fun",
         "https://pwc-aws.iplay01.com",
-        "https://pwc-aws.dingdongzhh.net",
-        "https://pwc-aws.shixianzixun.net",
-        "https://pwc-aws.xiangyaoshenmo.xyz",
     ]
 
     struct Probe: Codable, Identifiable {
